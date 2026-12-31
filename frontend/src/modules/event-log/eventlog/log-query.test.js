@@ -7,10 +7,34 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 
-import {
-  categoryOf, eventLogHref, parseEventType, parseLogParams, violationOf, viewMatches, zoneMatches,
-} from './log-query.js';
+// log-query.js asks the event vocabulary which surface a type sits on, and
+// that module reaches two app services through Vite's '@/' alias, which
+// node --test cannot resolve. Both are answered with a stub: neither is
+// touched by the registry lookup these tests exercise.
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@/core/services/ai') return { url: 'stub:ai', shortCircuit: true };
+    if (specifier === '@/core/services/watch-level') return { url: 'stub:watch-level', shortCircuit: true };
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === 'stub:ai') {
+      return { format: 'module', shortCircuit: true, source: 'export const aiService = { snapshotSrc: () => null };' };
+    }
+    if (url === 'stub:watch-level') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: "export const alertWatchName = () => 'Watchlist';\nexport const isWatchlistLevel = () => false;\n",
+      };
+    }
+    return next(url, context);
+  },
+});
+
+const { categoryOf, eventLogHref, parseEventType, parseLogParams, violationOf, viewMatches, zoneMatches, viewAvailable, categoryAvailable, violationAvailable, VIOLATIONS } = await import('./log-query.js');
 
 const TODAY = '2026-09-26';
 const parse = (href) => parseLogParams(new URL(href, 'http://x').searchParams, TODAY);
@@ -56,6 +80,16 @@ test('events fall into the dashboard\'s four categories by type', () => {
   assert.equal(categoryOf({ type: 'activity.phone_use' }), 'staff');
   assert.equal(categoryOf({ type: 'camera.offline' }), 'system');
   assert.equal(categoryOf({ type: 'vehicle.lpr' }), null);
+  // "System" is the event vocabulary's surface now, not a `camera.` prefix.
+  // Every camera lifecycle name the platform emits is one...
+  for (const type of ['camera.health', 'camera.recovered', 'camera.added',
+    'camera.updated', 'camera.removed']) {
+    assert.equal(categoryOf({ type }), 'system');
+  }
+  // ...except tampering, which is somebody interfering with a camera on
+  // purpose. The old prefix test filed it under maintenance; it is an alert.
+  assert.equal(categoryOf({ type: 'camera.tampered' }), null);
+  assert.equal(viewMatches({ type: 'camera.tampered' }, 'system'), false);
 });
 
 // ── Zone Coverage deep links (the badge in the Live Zone Status table) ───────
@@ -137,4 +171,36 @@ test('view and violation round-trip, and a violation implies its view', () => {
   assert.equal(s.violation, 'unattended');
   assert.equal(parse('/event-logs?view=System').view, 'system');
   assert.equal(parse('/event-logs?view=whatever').view, 'all');
+});
+
+// ── Filters that can never match ────────────────────────────────────────────
+
+test('Staff Violations and Queue Alerts are unavailable: no detector sends them', () => {
+  // Every slug behind these two is in the registry's NOT_EMITTED set, so the
+  // pills were guaranteed to show an empty table. An empty table reads as
+  // "nothing happened", which is the opposite of the truth.
+  assert.equal(viewAvailable('violations'), false);
+  assert.equal(viewAvailable('queue'), false);
+});
+
+test('All Activity and System Events stay available', () => {
+  // The guard must switch off only what is dead.
+  assert.equal(viewAvailable('all'), true);
+  assert.equal(viewAvailable('system'), true);
+});
+
+test('all four violation kinds are unavailable, and still listed', () => {
+  for (const v of VIOLATIONS) {
+    assert.equal(violationAvailable(v.id), false, `${v.id} has no detector`);
+  }
+  assert.equal(VIOLATIONS.length, 4, 'the agreed vocabulary is not deleted');
+});
+
+test('Staff stays available because clock-in and clock-out are real', () => {
+  // attendance.in / attendance.out ARE emitted, so the Staff category can
+  // still return rows even though the five violation slugs cannot.
+  assert.equal(categoryAvailable('staff'), true);
+  assert.equal(categoryAvailable('coverage'), false);
+  assert.equal(categoryAvailable('queue'), false);
+  assert.equal(categoryAvailable('system'), true);
 });

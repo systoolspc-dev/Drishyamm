@@ -168,6 +168,25 @@ export const aiService = {
     return api.post(`/ai/events/${eventId}/ack`).then((r) => r.data);
   },
 
+  /**
+   * Close an alert out. Returns the row as it now stands, so a second operator
+   * resolving the same alert gets the FIRST person's name back rather than
+   * their own — the API answers 200 with the resolution that stands.
+   */
+  resolveEvent(eventId, note = '') {
+    return api.post(`/ai/events/${eventId}/resolve`, note ? { note } : {}).then((r) => r.data.data);
+  },
+
+  /** Give an alert to a colleague. Does not acknowledge it. */
+  assignEvent(eventId, userId) {
+    return api.post(`/ai/events/${eventId}/assign`, { userId }).then((r) => r.data.data);
+  },
+
+  /** The people in this account an alert can be given to: [{ id, name }]. */
+  listAssignees() {
+    return api.get('/ai/events/assignees').then((r) => r.data.data);
+  },
+
   listCameraAiSettings() {
     return api.get('/ai/cameras').then((r) => r.data);
   },
@@ -502,6 +521,18 @@ export const aiService = {
 //
 // To add a new event type, add one row here. The describe() helper below will
 // pick the row based on type, kind, OR matched-name (in that order).
+
+/**
+ * The tone this vocabulary gives a raw event name, or null if it has no entry.
+ *
+ * Exported so a screen can ask "could this filter ever match here?" from the
+ * same table describe() reads, instead of a page keeping a second opinion that
+ * silently goes stale the day a tone changes.
+ */
+export function eventToneOf(type) {
+  const k = String(type || '');
+  return (EVENT_META[k] || EVENT_META[k.toLowerCase()] || {}).tone || null;
+}
 
 const EVENT_META = {
   // Tripwire / behavioural
